@@ -1,6 +1,6 @@
 //! Every system call this crate makes that Rust's standard library doesn't: the only module with
 //! `unsafe`. Each wrapper is safe to call and returns plain values.
-#![expect(unsafe_code, reason = "the FFI boundary: mkfifo, openat and fcntl on both, launch_activate_socket on macOS")]
+#![expect(unsafe_code, reason = "the FFI boundary: mkfifo, openat and ioctl on both, launch_activate_socket on macOS")]
 
 use std::ffi::CStr;
 use std::io;
@@ -39,13 +39,27 @@ pub(crate) fn mkfifoat(dir: BorrowedFd<'_>, name: &CStr, bits: u32) -> io::Resul
     if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
 }
 
-/// Opens `name` in `dir` for reading and writing, never following a symbolic link, never blocking
-/// (a FIFO opened both ways doesn't wait for a peer; `O_NONBLOCK` keeps anything else that may be
-/// there from blocking the open), close-on-exec and never a controlling terminal. The descriptor is
-/// still non-blocking: see [`set_blocking`].
-pub(crate) fn open_rdwr_nonblocking(dir: BorrowedFd<'_>, name: &CStr) -> io::Result<OwnedFd> {
-    let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY;
-    // SAFETY: as for mkfifoat; without O_CREAT, openat reads no mode argument.
+/// Which end of a FIFO [`open_nonblocking`] opens.
+#[derive(Clone, Copy)]
+pub(crate) enum End {
+    Read,
+    Write,
+}
+
+/// Opens `name` in `dir` read-only or write-only, never following a symbolic link, never blocking,
+/// close-on-exec and never a controlling terminal. The descriptor stays non-blocking.
+///
+/// A FIFO's read end opens at once with `O_NONBLOCK`; its write end then fails with `ENXIO` unless
+/// some process has it open to read, so the read end is opened first. `O_NONBLOCK` also keeps
+/// anything else that may be at `name`, a device for one, from blocking the open.
+pub(crate) fn open_nonblocking(dir: BorrowedFd<'_>, name: &CStr, end: End) -> io::Result<OwnedFd> {
+    let access = match end {
+        End::Read => libc::O_RDONLY,
+        End::Write => libc::O_WRONLY,
+    };
+    let flags = access | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC | libc::O_NOCTTY;
+    // SAFETY: `dir` is an open descriptor borrowed for the call and `name` a NUL-terminated string
+    // that lives for it; without O_CREAT, openat reads no mode argument.
     let fd = unsafe { libc::openat(dir.as_raw_fd(), name.as_ptr(), flags) };
     if fd < 0 {
         return Err(io::Error::last_os_error());
@@ -54,16 +68,17 @@ pub(crate) fn open_rdwr_nonblocking(dir: BorrowedFd<'_>, name: &CStr) -> io::Res
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
-/// Clears `O_NONBLOCK` on `fd`.
-pub(crate) fn set_blocking(fd: BorrowedFd<'_>) -> io::Result<()> {
-    // SAFETY: F_GETFL reads the flags of an open descriptor, borrowed for the call.
-    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0 {
+/// `ioctl(fd, FIONREAD)`: the bytes waiting to be read on `fd`. On macOS a FIFO answers it only on
+/// a read-only descriptor (a read-write one says 0).
+pub(crate) fn fionread(fd: BorrowedFd<'_>) -> io::Result<usize> {
+    let mut n: libc::c_int = 0;
+    // SAFETY: FIONREAD writes one int to the pointer given, which points to `n` for the call; the
+    // descriptor is borrowed for it.
+    let rc = unsafe { libc::ioctl(fd.as_raw_fd(), libc::FIONREAD, &raw mut n) };
+    if rc < 0 {
         return Err(io::Error::last_os_error());
     }
-    // SAFETY: F_SETFL takes an int of flags; the descriptor is borrowed for the call.
-    let rc = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags & !libc::O_NONBLOCK) };
-    if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    usize::try_from(n).map_err(|_| io::Error::other(format!("FIONREAD answered {n}")))
 }
 
 /// The effective user id.

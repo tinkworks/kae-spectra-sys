@@ -1,6 +1,6 @@
 //! The calls on this host: FIFOs made under `CARGO_TARGET_TMPDIR`, and on macOS
-//! `launch_activate_socket` outside launchd, and inside a throwaway launchd agent when
-//! `KAE_SPECTRA_SYS_LIVE_LAUNCHD=1` (skipped otherwise).
+//! `launch_activate_socket` outside launchd, and inside a throwaway launchd agent, an ignored test
+//! that runs only with `KAE_SPECTRA_SYS_LIVE_LAUNCHD=1`.
 
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -8,7 +8,7 @@ use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use kae_spectra_sys::{create_fifo_in, mkfifo};
+use kae_spectra_sys::{Fifo, create_fifo_in, mkfifo, open_fifo_in};
 
 /// A fresh directory only this user can write to, removed when the test ends.
 struct Dir(PathBuf);
@@ -67,8 +67,8 @@ fn umask_child() {
     let dir = PathBuf::from(std::env::var_os("KAE_SPECTRA_SYS_UMASK_DIR").expect("run by the_umask_clears_bits_of_the_mode"));
     mkfifo(dir.join("a"), 0o666).unwrap();
     assert_eq!(mode_of(&dir.join("a")), (true, 0o640));
-    let fd = create_fifo_in(File::open(&dir).unwrap(), "b", 0o666).unwrap();
-    assert_eq!(File::from(fd).metadata().unwrap().permissions().mode() & 0o7777, 0o640);
+    let fifo = create_fifo_in(File::open(&dir).unwrap(), "b", 0o666).unwrap();
+    assert_eq!(File::from(fifo.read).metadata().unwrap().permissions().mode() & 0o7777, 0o640);
     mkfifo(dir.join("c"), 0o600).unwrap();
     assert_eq!(mode_of(&dir.join("c")), (true, 0o600));
 }
@@ -143,23 +143,106 @@ fn a_reader_and_a_writer_pass_bytes_through_mkfifos_fifo() {
     assert_eq!(got, "hello");
 }
 
+/// The read end of `fifo` as a [`File`], sharing its open file description (and `O_NONBLOCK`).
+fn reader(fifo: &Fifo) -> File {
+    File::from(fifo.read.try_clone().unwrap())
+}
+
+fn writer(fifo: &Fifo) -> File {
+    File::from(fifo.write.try_clone().unwrap())
+}
+
 #[test]
-fn create_fifo_in_gives_a_fifo_opened_both_ways() {
+fn create_fifo_in_gives_both_ends_of_a_fifo() {
     let dir = Dir::new("both");
-    let mut fifo = File::from(create_fifo_in(dir.open(), "jobs", 0o600).unwrap());
+    let fifo = create_fifo_in(dir.open(), "jobs", 0o600).unwrap();
     assert_eq!(mode_of(&dir.0.join("jobs")), (true, 0o600));
-    // Held open both ways: opening it to read or to write doesn't wait.
-    let mut reader = File::open(dir.0.join("jobs")).unwrap();
-    let mut writer = fs::OpenOptions::new().write(true).open(dir.0.join("jobs")).unwrap();
-    fifo.write_all(b"++").unwrap();
+    // Both ends held: opening it by name to read or to write, blocking, doesn't wait.
+    let mut other_reader = File::open(dir.0.join("jobs")).unwrap();
+    let mut other_writer = fs::OpenOptions::new().write(true).open(dir.0.join("jobs")).unwrap();
+    writer(&fifo).write_all(b"++").unwrap();
     let mut two = [0_u8; 2];
-    reader.read_exact(&mut two).unwrap();
+    other_reader.read_exact(&mut two).unwrap();
     assert_eq!(&two, b"++");
-    // A token written back is read on the descriptor returned, as a jobserver does.
-    writer.write_all(b"+").unwrap();
+    // A token written back is read on the read end, as a jobserver does.
+    other_writer.write_all(b"+").unwrap();
     let mut one = [0_u8; 1];
-    fifo.read_exact(&mut one).unwrap();
+    reader(&fifo).read_exact(&mut one).unwrap();
     assert_eq!(&one, b"+");
+}
+
+#[test]
+fn the_read_end_counts_bytes_and_an_empty_read_would_block() {
+    let dir = Dir::new("count");
+    let fifo = create_fifo_in(dir.open(), "jobs", 0o600).unwrap();
+    assert_eq!(fifo.waiting().unwrap(), 0);
+    let mut buf = [0_u8; 8];
+    // The write end is held, so an empty FIFO is not at end of file: the read would block.
+    assert_eq!(reader(&fifo).read(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+    writer(&fifo).write_all(b"+++++").unwrap();
+    // FIONREAD on the read-only end: macOS gives 0 on a read-write descriptor.
+    assert_eq!(fifo.waiting().unwrap(), 5);
+    assert_eq!(reader(&fifo).read(&mut buf[..3]).unwrap(), 3);
+    assert_eq!(fifo.waiting().unwrap(), 2);
+    assert_eq!(reader(&fifo).read(&mut buf).unwrap(), 2, "no more than is there");
+    assert_eq!(reader(&fifo).read(&mut buf).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+}
+
+#[test]
+fn open_fifo_in_opens_a_fifo_an_earlier_process_holds() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = Dir::new("adopt");
+    let first = create_fifo_in(dir.open(), "jobs", 0o600).unwrap();
+    writer(&first).write_all(b"+++").unwrap();
+    let second = open_fifo_in(dir.open(), "jobs", 0o600).unwrap();
+    assert_eq!(second.waiting().unwrap(), 3);
+    let ino = |f: File| f.metadata().unwrap().ino();
+    assert_eq!(ino(reader(&second)), ino(reader(&first)));
+    // Its ends work alone once the first process's are closed.
+    drop(first);
+    let mut buf = [0_u8; 3];
+    reader(&second).read_exact(&mut buf).unwrap();
+    writer(&second).write_all(b"+").unwrap();
+    assert_eq!(second.waiting().unwrap(), 1);
+}
+
+#[test]
+fn open_fifo_in_refuses_what_is_not_this_users_fifo_and_follows_no_link() {
+    let dir = Dir::new("open-refused");
+    occupied(&dir.0);
+    // A FIFO with a wider mode than asked, a hard link to a FIFO, a link to a FIFO.
+    mkfifo(dir.0.join("wide"), 0o600).unwrap();
+    fs::set_permissions(dir.0.join("wide"), fs::Permissions::from_mode(0o644)).unwrap();
+    fs::hard_link(dir.0.join("fifo"), dir.0.join("hard")).unwrap();
+    symlink(dir.0.join("wide"), dir.0.join("to-fifo")).unwrap();
+    for name in ["file", "dir", "link", "dangling", "wide", "fifo", "hard", "to-fifo", "missing"] {
+        assert!(open_fifo_in(dir.open(), name, 0o600).is_err(), "{name}");
+    }
+    assert_eq!(open_fifo_in(dir.open(), "missing", 0o600).unwrap_err().kind(), io::ErrorKind::NotFound);
+    assert!(open_fifo_in(dir.open(), "hard", 0o600).unwrap_err().to_string().contains("2 links"));
+    assert_untouched(&dir.0);
+    // The same FIFO passes once its other link is gone, and a mode as wide as its own.
+    fs::remove_file(dir.0.join("hard")).unwrap();
+    assert!(open_fifo_in(dir.open(), "fifo", 0o600).is_ok());
+    assert!(open_fifo_in(dir.open(), "wide", 0o644).is_ok());
+}
+
+#[test]
+fn a_directory_others_can_write_to_is_refused_before_anything_is_made() {
+    let dir = Dir::new("open-dir");
+    mkfifo(dir.0.join("fifo"), 0o600).unwrap();
+    for mode in [0o770, 0o703, 0o1777] {
+        fs::set_permissions(&dir.0, fs::Permissions::from_mode(mode)).unwrap();
+        let e = create_fifo_in(dir.open(), "new", 0o600).unwrap_err();
+        assert_eq!(e.kind(), io::ErrorKind::PermissionDenied, "{mode:#o}: {e}");
+        assert_eq!(open_fifo_in(dir.open(), "fifo", 0o600).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "{mode:#o}");
+        assert!(!dir.0.join("new").exists());
+    }
+    fs::set_permissions(&dir.0, fs::Permissions::from_mode(0o700)).unwrap();
+    // A file is not a directory.
+    fs::write(dir.0.join("file"), "x").unwrap();
+    let file = File::open(dir.0.join("file")).unwrap();
+    assert_eq!(open_fifo_in(&file, "fifo", 0o600).unwrap_err().kind(), io::ErrorKind::InvalidInput);
 }
 
 #[cfg(target_os = "macos")]
@@ -188,18 +271,22 @@ impl Drop for Agent {
 
 #[cfg(target_os = "macos")]
 #[test]
+#[ignore = "loads a throwaway launchd agent: KAE_SPECTRA_SYS_LIVE_LAUNCHD=1 and --run-ignored"]
 fn a_launchd_agent_gets_its_socket() {
     use std::os::unix::net::UnixStream;
     use std::time::Duration;
 
-    if std::env::var_os("KAE_SPECTRA_SYS_LIVE_LAUNCHD").is_none_or(|v| v != "1") {
-        eprintln!("skipped: set KAE_SPECTRA_SYS_LIVE_LAUNCHD=1 to load a throwaway launchd agent");
-        return;
-    }
+    assert!(
+        std::env::var_os("KAE_SPECTRA_SYS_LIVE_LAUNCHD").is_some_and(|v| v == "1"),
+        "set KAE_SPECTRA_SYS_LIVE_LAUNCHD=1 to load a throwaway launchd agent"
+    );
     let dir = Dir::new("ld");
     let uid = String::from_utf8(Command::new("/usr/bin/id").arg("-u").output().unwrap().stdout).unwrap().trim().to_owned();
     let label = format!("com.github.tinkworks.kae-spectra-sys.test.{}", std::process::id());
     let socket = dir.0.join("s");
+    // sockaddr_un's sun_path is 104 bytes on macOS, its NUL included.
+    let len = socket.as_os_str().len();
+    assert!(len < 104, "the socket path is {len} bytes, over macOS's 103: set a shorter CARGO_TARGET_DIR ({})", socket.display());
     let plist = dir.0.join("agent.plist");
     let exe = std::env::current_exe().unwrap();
     fs::write(
@@ -219,9 +306,9 @@ fn a_launchd_agent_gets_its_socket() {
 </dict>
 </plist>
 "#,
-            exe = exe.display(),
-            socket = socket.display(),
-            err = dir.0.join("err.log").display(),
+            exe = xml(&exe),
+            socket = xml(&socket),
+            err = xml(&dir.0.join("err.log")),
         ),
     )
     .unwrap();
@@ -236,6 +323,12 @@ fn a_launchd_agent_gets_its_socket() {
     // launch.h says ENOENT for a name the plist doesn't have; macOS 26.6 answers ESRCH.
     assert_eq!(got, "activated 1; again AlreadyActivated; Nope NotLaunchedByLaunchd\n");
     drop(agent);
+}
+
+/// `path` as XML text: `&`, `<` and `>` escaped.
+#[cfg(target_os = "macos")]
+fn xml(path: &Path) -> String {
+    path.display().to_string().replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 #[cfg(target_os = "macos")]

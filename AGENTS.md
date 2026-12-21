@@ -1,6 +1,6 @@
 # kae-spectra-sys
 
-The host system calls that rustix lacks, for macOS and Linux: making a FIFO (`mkfifo`) and launchd socket activation (`launch_activate_socket`).
+The host system calls that rustix lacks, for macOS and Linux: making and opening a FIFO (`mkfifo`, `create_fifo_in`, `open_fifo_in`) and launchd socket activation (`launch_activate_socket`).
 
 ## Rules
 
@@ -17,7 +17,7 @@ The host system calls that rustix lacks, for macOS and Linux: making a FIFO (`mk
   checks, `src/launchd.rs`'s error codes). Only the glue is gated by `target_os`.
 - Unit tests live in the module; `tests/live.rs` makes FIFOs on this host. Tests write only under
   `CARGO_TARGET_TMPDIR`. Never load a launchd job of your own: the one live launchd test has a
-  throwaway label, is booted out in a guard, and runs only with `KAE_SPECTRA_SYS_LIVE_LAUNCHD=1`.
+  throwaway label, is booted out in a guard, is `#[ignore]`d and runs only with `KAE_SPECTRA_SYS_LIVE_LAUNCHD=1`.
 - A number in the README names the machine, the date and the command that reproduces it.
 
 ## Validate
@@ -25,7 +25,7 @@ The host system calls that rustix lacks, for macOS and Linux: making a FIFO (`mk
 ```bash
 cargo fmt --check && cargo lint && cargo t
 cargo clippy --all-targets --target x86_64-unknown-linux-gnu -- -D warnings  # on a Mac: the Linux glue
-KAE_SPECTRA_SYS_LIVE_LAUNCHD=1 cargo t  # on a Mac, after a change to launchd: a throwaway agent
+KAE_SPECTRA_SYS_LIVE_LAUNCHD=1 cargo t --run-ignored only -E 'test(=a_launchd_agent_gets_its_socket)'  # on a Mac, after a change to launchd: a throwaway agent
 ```
 
 CI runs on Linux only and lints the macOS glue with `--target aarch64-apple-darwin`; the live tests on
@@ -47,7 +47,7 @@ gh workflow run ci.yml -f job=rust -f ref=<full sha> -f test='test(=name)'
 
 ## Map
 
-- `src/lib.rs`: the API; `src/fifo.rs`: `mkfifo`, `create_fifo_in`; `src/launchd.rs`:
+- `src/lib.rs`: the API; `src/fifo.rs`: `mkfifo`, `create_fifo_in`, `open_fifo_in`, `Fifo`; `src/launchd.rs`:
   `launch_activate_socket`, `LaunchError`.
 - `src/sys.rs`: the system calls, the only `unsafe`.
 - `tests/live.rs`: FIFOs on this host, launchd on macOS.
