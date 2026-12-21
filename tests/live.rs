@@ -2,6 +2,8 @@
 //! `launch_activate_socket` outside launchd, and inside a throwaway launchd agent, an ignored test
 //! that runs only with `KAE_SPECTRA_SYS_LIVE_LAUNCHD=1`.
 
+#![expect(clippy::unwrap_used, reason = "tests: clippy 1.99 ignores allow-unwrap-in-tests in tests/*.rs")]
+
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{FileTypeExt, PermissionsExt, symlink};
