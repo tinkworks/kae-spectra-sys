@@ -1,6 +1,6 @@
 [package]
 name = "kae-spectra-sys"
-description = "The host system calls that rustix lacks, for macOS and Linux: making a FIFO (`mkfifo`) and launchd socket activation (`launch_activate_socket`)."
+description = "The host system calls that rustix lacks, for macOS and Linux: making and opening a FIFO (`mkfifo`, `create_fifo_in`, `open_fifo_in`) and launchd socket activation (`launch_activate_socket`)."
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
@@ -9,10 +9,13 @@ repository = "https://github.com/tinkworks/kae-spectra-sys"
 publish = false
 
 [dependencies]
-clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+# The system calls: mkfifoat, openat and ioctl on both, launch_activate_socket's free on macOS. Only in
+# src/sys.rs.
+libc = { version = "0.2.192", default-features = false }
 
 [lints.rust]
-unsafe_code = "forbid"
+# `deny`, not `forbid`: src/sys.rs, the one module of FFI, allows it.
+unsafe_code = "deny"
 unused_must_use = "deny"
 unreachable_pub = "warn"
 
