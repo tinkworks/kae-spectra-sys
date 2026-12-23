@@ -31,7 +31,13 @@ name, whoever can write to its directory can put something else there. So they r
 that group or other can write to, open with `O_NOFOLLOW` and `O_NONBLOCK`, and check the
 descriptors: a file, a link, another user's FIFO, a wider mode and a hard link swapped in are
 refused. A FIFO of this same user's, with one link and the right mode, passes: another process of
-this user's can swap one in, and that is a trust boundary the checks don't cross.
+this user's can swap one in, and that is a trust boundary the checks don't cross. A link at the name
+is `PermissionDenied` like the other refusals. The directory check reads the mode bits and the owner,
+not ACLs: on macOS an ACL entry (`chmod +a`) can give another user write access to a `0700`
+directory, unseen.
+
+A FIFO's capacity is the system's: 8192 bytes on macOS (measured in #2's review), 64 KiB by default
+on Linux (`F_GETPIPE_SZ`, pipe(7)). A write to a full one is `WouldBlock`.
 
 The read end is read-only because macOS answers `FIONREAD` (`waiting`) only on such a descriptor:
 on macOS 26.6.2 an `O_RDWR` descriptor of a FIFO holding bytes says it holds none.
