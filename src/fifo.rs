@@ -43,6 +43,10 @@ pub fn mkfifo(path: impl AsRef<Path>, mode: u32) -> io::Result<()> {
 ///   of it elsewhere, to read or to write, doesn't wait. There is no read-write descriptor: POSIX
 ///   leaves `O_RDWR` on a FIFO undefined (Linux defines it, fifo(7)), and holding both ends does the same.
 ///
+/// A FIFO holds a bounded number of bytes, and a write to a full one is `WouldBlock`. Its capacity
+/// is the system's, not set here: 8192 bytes on macOS (measured), 64 KiB by default on Linux
+/// (`fcntl(F_GETPIPE_SZ)` reads it, `F_SETPIPE_SZ` changes it, fifo(7), pipe(7)).
+///
 /// To make them blocking, clear `O_NONBLOCK` on the one wanted (`fcntl(F_SETFL)`, rustix's
 /// `fcntl_setfl`); it is set on each end's own open file description, so the other end keeps it.
 #[derive(Debug)]
@@ -78,7 +82,12 @@ impl Fifo {
 /// same file and that it is a FIFO, owned by the effective user, with one link and no permission bit
 /// outside `mode`. A file, a directory, a link, another user's FIFO, a wider mode, and a hard link
 /// to an older FIFO of this user's put in its place are refused, and what is there is left in place:
-/// a retry of the same name is then [`io::ErrorKind::AlreadyExists`].
+/// a retry of the same name is then [`io::ErrorKind::AlreadyExists`]. All of these are
+/// [`io::ErrorKind::PermissionDenied`], a symbolic link at the name too.
+///
+/// The directory check reads the mode bits and the owner only, not an access control list: on macOS
+/// an ACL entry (`chmod +a`) can give another user write access to a `0700` directory, and the check
+/// doesn't see it. Don't put an ACL that grants write on the directory.
 ///
 /// Any FIFO of this user's with one link and the right mode passes, though it isn't the one made:
 /// another process of this user's can always swap one in. That user already has this user's rights,
@@ -98,7 +107,7 @@ pub fn create_fifo_in(dir: impl AsFd, name: impl AsRef<OsStr>, mode: u32) -> io:
 ///
 /// It checks `dir`, `name` and what it opened as [`create_fifo_in`] does, `mode` being the widest
 /// permission bits the FIFO may have. Nothing at `name` is [`io::ErrorKind::NotFound`]; a symbolic
-/// link is refused, not followed. The bytes in the FIFO are kept only while some process has it
+/// link is refused with [`io::ErrorKind::PermissionDenied`], not followed. The bytes in the FIFO are kept only while some process has it
 /// open: a FIFO nobody holds is empty when it is opened again.
 pub fn open_fifo_in(dir: impl AsFd, name: impl AsRef<OsStr>, mode: u32) -> io::Result<Fifo> {
     check_mode(mode)?;
@@ -112,16 +121,22 @@ pub fn open_fifo_in(dir: impl AsFd, name: impl AsRef<OsStr>, mode: u32) -> io::R
 /// Opens the read end of `name` and then its write end (which fails with `ENXIO` without a reader),
 /// and checks both.
 fn open_ends(dir: BorrowedFd<'_>, name: &CString, mode: u32, euid: u32) -> io::Result<Fifo> {
-    let read = File::from(sys::open_nonblocking(dir, name, End::Read)?);
+    let read = File::from(sys::open_nonblocking(dir, name, End::Read).map_err(link_refused)?);
     let read_meta = read.metadata()?;
     check_fifo(&Seen::of(&read_meta), euid, mode)?;
-    let write = File::from(sys::open_nonblocking(dir, name, End::Write)?);
+    let write = File::from(sys::open_nonblocking(dir, name, End::Write).map_err(link_refused)?);
     let write_meta = write.metadata()?;
     check_fifo(&Seen::of(&write_meta), euid, mode)?;
     if (write_meta.dev(), write_meta.ino()) != (read_meta.dev(), read_meta.ino()) {
         return Err(refused("the two ends opened are different FIFOs: it was replaced between the opens"));
     }
     Ok(Fifo { read: read.into(), write: write.into() })
+}
+
+/// An open that `O_NOFOLLOW` failed with `ELOOP` because a symbolic link is at the name, as
+/// [`io::ErrorKind::PermissionDenied`] like the other refusals; any other error as it is.
+fn link_refused(e: io::Error) -> io::Error {
+    if e.raw_os_error() == Some(libc::ELOOP) { refused("a symbolic link is at the name: it is not followed") } else { e }
 }
 
 fn check_dir_fd(dir: BorrowedFd<'_>, euid: u32) -> io::Result<()> {
@@ -224,6 +239,15 @@ mod tests {
             assert_eq!(file_name(OsStr::new(name)).unwrap_err().kind(), io::ErrorKind::InvalidInput, "{name:?}");
         }
         assert!(file_name(OsStr::new("...")).is_ok());
+    }
+
+    #[test]
+    fn a_symbolic_link_at_the_name_is_permission_denied_and_other_errors_pass() {
+        let link = link_refused(io::Error::from_raw_os_error(libc::ELOOP));
+        assert_eq!(link.kind(), io::ErrorKind::PermissionDenied);
+        assert!(link.to_string().contains("symbolic link"));
+        assert_eq!(link_refused(io::Error::from_raw_os_error(libc::ENOENT)).kind(), io::ErrorKind::NotFound);
+        assert_eq!(link_refused(io::Error::from_raw_os_error(libc::ENXIO)).raw_os_error(), Some(libc::ENXIO));
     }
 
     #[test]

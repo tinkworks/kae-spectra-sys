@@ -221,6 +221,9 @@ fn open_fifo_in_refuses_what_is_not_this_users_fifo_and_follows_no_link() {
         assert!(open_fifo_in(dir.open(), name, 0o600).is_err(), "{name}");
     }
     assert_eq!(open_fifo_in(dir.open(), "missing", 0o600).unwrap_err().kind(), io::ErrorKind::NotFound);
+    for name in ["link", "dangling", "to-fifo"] {
+        assert_eq!(open_fifo_in(dir.open(), name, 0o600).unwrap_err().kind(), io::ErrorKind::PermissionDenied, "{name}");
+    }
     assert!(open_fifo_in(dir.open(), "hard", 0o600).unwrap_err().to_string().contains("2 links"));
     assert_untouched(&dir.0);
     // The same FIFO passes once its other link is gone, and a mode as wide as its own.
