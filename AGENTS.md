@@ -32,9 +32,10 @@ CI runs on Linux only and lints the macOS glue with `--target aarch64-apple-darw
 macOS run where a change to `src/sys.rs` or `src/launchd.rs` is made, on a Mac.
 
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
-shellcheck and typos. `ci` is the one check to require. `ci/tools.txt` and `ci/tools.sha256` pin repo-rules and
-lock-rules, released binaries that `scripts/pinned-binary.sh` downloads and checks; they are copied from the
-template, so a bump is made there and copied out, never here.
+shellcheck and typos, and on pull requests nagz, advisory: it never fails the job. `ci` is the one check to require.
+`ci/tools.txt` and `ci/tools.sha256` pin lock-rules, nagz, release-plan and repo-rules, released binaries that
+`scripts/pinned-binary.sh` downloads and checks; they are copied from the template, so a bump is made there and
+copied out, never here.
 
 ## Main is red
 
