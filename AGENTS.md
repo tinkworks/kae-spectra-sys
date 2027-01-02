@@ -35,7 +35,7 @@ The library is built with the Rust in `rust-toolchain.toml` and promises an olde
 version. CI compiles it with that one too (`cargo +1.99.1 check`): use nothing newer.
 
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
-shellcheck and typos, and on pull requests nagz, advisory: it never fails the job. `ci` is the one check to require.
+shellcheck and typos, and on pull requests nagz: a finding in what the change adds fails the job. `ci` is the one check to require.
 `ci/tools.txt` and `ci/tools.sha256` pin lock-rules, nagz, release-plan and repo-rules, released binaries that
 `scripts/pinned-binary.sh` downloads and checks; they are copied from the template, so a bump is made there and
 copied out, never here.
