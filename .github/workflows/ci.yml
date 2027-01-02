@@ -99,15 +99,6 @@ jobs:
         run: |
           rustup target add aarch64-apple-darwin
           cargo clippy --locked --all-targets --profile ci --target aarch64-apple-darwin -- -D warnings
-      # The oldest Rust we promise (`rust-version`): apps on Rune's version use this library. Without the tests, whose
-      # dependencies may need a newer one. repo-rules compares the version here with the promise.
-      - if: ${{ !inputs.test }}
-        run: |
-          rustup toolchain install "$OLDEST" --profile minimal --target aarch64-apple-darwin
-          cargo "+$OLDEST" check --locked --target-dir "$RUNNER_TEMP/oldest"
-          cargo "+$OLDEST" check --locked --target-dir "$RUNNER_TEMP/oldest" --target aarch64-apple-darwin
-        env:
-          OLDEST: 1.99.1
       # A filter that matches no test fails the run.
       - run: cargo nextest run --locked --cargo-profile ci --profile ci -E "${TEST:-all()}"
         env:
@@ -126,6 +117,13 @@ jobs:
         with:
           path: ${{ steps.setup.outputs.deps-path }}
           key: ${{ steps.setup.outputs.deps-key }}
+      # The oldest Rust we promise (`rust-version`), for apps on Rune's version. repo-rules compares the version here with the
+      # promise. Last, so that main's saved toolchain is only the pinned one.
+      - if: ${{ !inputs.test }}
+        run: |
+          rustup toolchain install 1.99.1 --profile minimal --target aarch64-apple-darwin
+          cargo +1.99.1 check --locked --target-dir "$RUNNER_TEMP/oldest"
+          cargo +1.99.1 check --locked --target-dir "$RUNNER_TEMP/oldest" --target aarch64-apple-darwin
 
   # No compiling: dependencies, written rules, Cargo.lock, unused dependencies, workflows, shell, spelling.
   policy:

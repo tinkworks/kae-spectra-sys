@@ -31,6 +31,9 @@ KAE_SPECTRA_SYS_LIVE_LAUNCHD=1 cargo t --run-ignored only -E 'test(=a_launchd_ag
 CI runs on Linux only and lints the macOS glue with `--target aarch64-apple-darwin`; the live tests on
 macOS run where a change to `src/sys.rs` or `src/launchd.rs` is made, on a Mac.
 
+The library is built with the Rust in `rust-toolchain.toml` and promises an older one, `rust-version`, for apps on Rune's
+version. CI compiles it with that one too (`cargo +1.99.1 check`): use nothing newer.
+
 CI also runs `cargo deny`, repo-rules (`repo-rules.toml`), lock-rules, `cargo shear`, actionlint, zizmor,
 shellcheck and typos, and on pull requests nagz, advisory: it never fails the job. `ci` is the one check to require.
 `ci/tools.txt` and `ci/tools.sha256` pin lock-rules, nagz, release-plan and repo-rules, released binaries that
